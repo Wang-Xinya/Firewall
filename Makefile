@@ -1,11 +1,15 @@
 obj-m += mod_firewall.o
 
-KDIR := /lib/modules/$(shell uname -r)/build
+KDIR ?= /lib/modules/$(shell uname -r)/build
 PWD  := $(shell pwd)
+USER_CC ?= gcc
 
-default:
+.PHONY: all default clean
+
+all default:
 	$(MAKE) -C $(KDIR) M=$(PWD) modules
-	gcc -o configure configure.c
+	$(USER_CC) -std=gnu11 -Wall -Wextra -O2 -o configure configure.c
 
 clean:
-	$(RM) -rf .*.cmd *.mod.c *.o *.ko .tmp*
+	$(MAKE) -C $(KDIR) M=$(PWD) clean
+	$(RM) configure
