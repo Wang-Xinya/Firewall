@@ -34,8 +34,11 @@ struct packet_info {
     char out_iface[FIREWALL_IFACE_LEN];
 };
 
-static struct firewall_rule active_rule;
-static DEFINE_RWLOCK(rule_lock);
+#define MAX_RULES 64  // 多规则表最多容纳规则数
+static struct firewall_rule rule_table[MAX_RULES];  // 多规则表 全局数组
+static unsigned int default_action = NF_ACCEPT;   // 默认策略（黑白名单切换点）
+static DEFINE_RWLOCK(rule_lock);                  // 锁 保护规则表
+
 static struct nf_hook_ops firewall_hook;
 
 static bool log_accept;
@@ -247,35 +250,36 @@ static void log_packet(const char *action, const char *reason,
 static unsigned int hook_func(void *priv, struct sk_buff *skb,
                               const struct nf_hook_state *state)
 {
-    struct firewall_rule rule;
     struct packet_info packet;
     unsigned int minute;
-    bool matched;
-
-    (void)priv;
-
-    read_lock_bh(&rule_lock);
-    rule = active_rule;
-    read_unlock_bh(&rule_lock);
-
-    if (!rule.enabled)
-        return NF_ACCEPT;
+    int i;
+    unsigned int verdict = default_action;
 
     if (!parse_packet(skb, state, &packet))
         return NF_ACCEPT;
 
-    minute = local_minute(&rule);
-    matched = rule_matches(&rule, &packet, minute);
+    read_lock_bh(&rule_lock);
 
-    if (matched) {
-        log_packet("DROP", "single_rule_match", &packet, minute);
-        return NF_DROP;
+    for (i = 0; i < MAX_RULES; i++) {
+        if (!rule_table[i].enabled)
+            continue;
+        minute = local_minute(&rule_table[i]);   // 计算每条规则用自己的时区偏移
+        if (rule_matches(&rule_table[i], &packet, minute)) {
+            // 根据规则自带的 action 决定（目前全为 DROP）
+            verdict = (rule_table[i].action == FW_ACTION_DROP) ? NF_DROP : NF_ACCEPT;
+            log_packet(verdict == NF_DROP ? "DROP" : "ACCEPT",
+                       "rule_hit", &packet, minute);
+            read_unlock_bh(&rule_lock);
+            return verdict;
+        }
     }
+    read_unlock_bh(&rule_lock);
 
+    // 无匹配 → 执行默认策略
     if (log_accept)
-        log_packet("ACCEPT", "single_rule_no_match", &packet, minute);
-
-    return NF_ACCEPT;
+        log_packet(default_action == NF_DROP ? "DROP" : "ACCEPT",
+                   "default_policy", &packet, minute);
+    return default_action;
 }
 
 static int validate_rule(struct firewall_rule *rule)
@@ -302,64 +306,52 @@ static int validate_rule(struct firewall_rule *rule)
         rule->protocol != IPPROTO_ICMP)
         return -EINVAL;
 
+    if (rule->action != FW_ACTION_ACCEPT && rule->action != FW_ACTION_DROP)  // 增加了对 action 的验证
+        return -EINVAL;
+
     rule->out_iface[FIREWALL_IFACE_LEN - 1] = '\0';
     return 0;
 }
 
-static ssize_t write_controlinfo(struct file *file,
-                                 const char __user *buffer,
+static ssize_t write_controlinfo(struct file *file, const char __user *buffer,  // 暂且使用版
                                  size_t length, loff_t *offset)
 {
     struct firewall_rule new_rule;
-    int error;
+    int i, error;
 
-    (void)file;
-    (void)offset;
+    (void)file; (void)offset;
 
-    if (length == 0) {
-        write_lock_bh(&rule_lock);
-        active_rule.enabled = 0;
-        write_unlock_bh(&rule_lock);
-        pr_info("FWLOG event=rule_disabled\n");
+    // length == 0 表示无操作（先不实现清空）
+    if (length == 0)
         return 0;
-    }
 
-    if (length != sizeof(new_rule)) {
-        pr_warn("FWLOG event=rule_rejected reason=bad_length got=%zu expected=%zu\n",
-                length, sizeof(new_rule));
+    if (length != sizeof(new_rule))
         return -EINVAL;
-    }
 
-    if (copy_from_user(&new_rule, buffer, sizeof(new_rule)) != 0) {
-        pr_warn("FWLOG event=rule_rejected reason=copy_from_user\n");
+    if (copy_from_user(&new_rule, buffer, sizeof(new_rule)))
         return -EFAULT;
-    }
+
+    // 为了测试，先强制设置 action = DROP，enabled = 1
+    new_rule.action = FW_ACTION_DROP;
+    new_rule.enabled = 1;
 
     error = validate_rule(&new_rule);
-    if (error != 0) {
-        pr_warn("FWLOG event=rule_rejected reason=invalid_rule error=%d\n",
-                error);
+    if (error)
         return error;
-    }
 
     write_lock_bh(&rule_lock);
-    active_rule = new_rule;
+    for (i = 0; i < MAX_RULES; i++) {
+        if (rule_table[i].enabled == 0) {   // 找到空槽
+            rule_table[i] = new_rule;
+            write_unlock_bh(&rule_lock);
+            pr_info("FWLOG event=rule_added index=%d\n", i);
+            return sizeof(new_rule);
+        }
+    }
     write_unlock_bh(&rule_lock);
 
-    pr_info("FWLOG event=rule_updated abi=%u enabled=%u proto=%u "
-            "src=%pI4 dst=%pI4 sport=%u dport=%u time_enabled=%u "
-            "start=%u end=%u tz=%d out=%s icmp_type_enabled=%u "
-            "icmp_type=%u icmp_code_enabled=%u icmp_code=%u\n",
-            new_rule.abi_version, new_rule.enabled, new_rule.protocol,
-            &new_rule.src_ip, &new_rule.dst_ip,
-            ntohs(new_rule.src_port), ntohs(new_rule.dst_port),
-            new_rule.time_enabled, new_rule.start_minute,
-            new_rule.end_minute, new_rule.tz_offset_minutes,
-            new_rule.out_iface[0] ? new_rule.out_iface : "-",
-            new_rule.icmp_type_enabled, new_rule.icmp_type,
-            new_rule.icmp_code_enabled, new_rule.icmp_code);
-
-    return sizeof(new_rule);
+    pr_warn("FWLOG event=rule_rejected reason=table_full\n");
+    return -ENOSPC;
 }
 
 static const struct file_operations firewall_fops = {
@@ -377,8 +369,8 @@ static int __init initmodule(void)
         return -EINVAL;
     }
 
-    memset(&active_rule, 0, sizeof(active_rule));
-    active_rule.abi_version = FIREWALL_RULE_ABI_VERSION;
+    rwlock_init(&rule_lock);  // 锁初始化
+    memset(rule_table, 0, sizeof(rule_table));  // 多规则表初始化（全部置0）
 
     error = register_chrdev(FIREWALL_DEVICE_MAJOR, FIREWALL_DEVICE_NAME,
                             &firewall_fops);
@@ -418,5 +410,5 @@ module_exit(cleanupmodule);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Firewall project team");
-MODULE_DESCRIPTION("Step 1 multi-factor single-rule Netfilter firewall");
-MODULE_VERSION("1.0");
+MODULE_DESCRIPTION("Step 2 multi-factor multi-rule Netfilter firewall");
+MODULE_VERSION("2.0");

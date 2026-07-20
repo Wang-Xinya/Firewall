@@ -8,6 +8,10 @@
 #define FIREWALL_DEVICE_MINOR 0
 #define FIREWALL_IFACE_LEN 16
 
+// 规则动作
+#define FW_ACTION_ACCEPT  0
+#define FW_ACTION_DROP    1
+
 #ifdef __KERNEL__
 #include <linux/types.h>
 typedef __u8  fw_u8;
@@ -48,7 +52,8 @@ struct firewall_rule {
     fw_u8 icmp_code_enabled;
     fw_u8 icmp_type;
     fw_u8 icmp_code;
-    fw_u8 reserved[3];
+    fw_u8 action;                  // 新增：0=ACCEPT, 1=DROP
+    fw_u8 reserved[2];             // 保持总大小 48 字节
 
     char out_iface[FIREWALL_IFACE_LEN];
 };

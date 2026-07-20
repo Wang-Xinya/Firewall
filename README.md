@@ -1,27 +1,16 @@
 # 支持多要素与多规则的包过滤防火墙
 
-基于 Linux 内核模块与 Netfilter 的包过滤防火墙原型系统。本仓库在课程 Demo 的基础上分阶段扩展，当前已完成 **Step 1：单条规则的多匹配要素扩展与日志优化**。
+基于 Linux 内核模块与 Netfilter 的包过滤防火墙原型系统。本仓库在课程 Demo 的基础上分阶段扩展，当前已完成 **任务2：内核程序中多规则包过滤逻辑实现**。
 
-> 当前版本仍采用“单条黑名单规则”：报文与该规则全部启用字段匹配时返回 `NF_DROP`，否则返回 `NF_ACCEPT`。多规则、黑白名单模式、持久化和图形化管理界面将在后续步骤中完成。
+> 当前版本能够支持多规则 + 切换黑/白名单（详见后续 **9.多规则+黑白名单运行与测试**部分）；用户与内核通信、持久化和图形化管理界面将在后续步骤中完成。
 
 ## 1. 当前功能
 
-### 1.1 Demo 原有功能
+### 1.1 1.0 版本原有功能
 
-- 支持 IPv4 报文过滤；
-- 支持 ICMP、TCP、UDP 协议；
-- 支持源/目的 IPv4 地址匹配；
-- 支持 TCP/UDP 源端口和目的端口匹配；
-- 省略的匹配字段表示“任意值”；
+- 将原先散落的单条规则全局变量封装为统一规则结构体：支持 IPv4 报文过滤；支持 ICMP、TCP、UDP 协议；支持源/目的 IPv4 地址匹配；支持 TCP/UDP 源端口和目的端口匹配；省略的匹配字段表示“任意值”；增加时间段匹配，支持普通时间区间和跨午夜时间区间；增加输出网络接口匹配，例如 `ens33`；增加 ICMP `type` 与 `code` 匹配；
 - 通过 `/dev/controlinfo` 字符设备将用户态规则传入内核；
 - 在 `NF_INET_POST_ROUTING` 挂载 Netfilter hook，对即将从本机发出的报文进行检查。
-
-### 1.2 Step 1 新增功能
-
-- 将原先散落的单条规则全局变量封装为统一规则结构体；
-- 增加时间段匹配，支持普通时间区间和跨午夜时间区间；
-- 增加输出网络接口匹配，例如 `ens33`；
-- 增加 ICMP `type` 与 `code` 匹配；
 - 用户态与内核态共享规则定义及 ABI 版本；
 - 增加命令行参数合法性检查；
 - 使用读写锁保护规则更新与报文匹配；
@@ -31,6 +20,13 @@
 - 使用限速日志，避免高流量场景刷屏；
 - 可通过模块参数选择是否记录放行报文；
 - 提供用户态日志收集脚本，将内核日志保存到 `/var/log/firewall.log`。
+
+### 1.2 2.0 版本新增功能
+
+- 扩展了规则结构体：在 struct firewall_rule 中加入了规则动作 action
+- 把单条规则全局变量改成了多规则表全局数组 rule_table：static struct firewall_rule rule_table[MAX_RULES];
+- 改写了 hook_func，实现了 First Hit 策略下的包过滤：规则自带的动作（action）+ 默认策略（default_action）
+- 修改了write_controlinfo函数，作为为了任务2测试暂且使用的版本，将在任务3中进行修改
 
 ## 2. 运行环境
 
@@ -154,10 +150,9 @@ sudo chmod 600 /dev/controlinfo
 
 ### 6.2 卸载模块
 
-先关闭过滤，再卸载：
+卸载：
 
 ```bash
-sudo ./configure
 sudo rmmod mod_firewall
 sudo rm -f /dev/controlinfo
 ```
@@ -173,8 +168,8 @@ sudo rm -f /dev/controlinfo
 基本格式：
 
 ```text
-sudo ./configure                 # 关闭过滤
-sudo ./configure [options]       # 配置一条 DROP 规则
+sudo ./configure                 # 关闭过滤（当前 2.0 版本暂时没有这个功能！）
+sudo ./configure [options]       # 配置一条规则
 ```
 
 参数说明：
@@ -274,9 +269,113 @@ curl -I --max-time 5 https://www.baidu.com
 sudo ./configure
 ```
 
-## 9. 日志查看与保存
+## 9. 多规则+黑白名单 运行与测试
 
-### 9.1 实时查看内核日志
+### 9.1 黑名单测试
+
+当前代码是黑名单版本
+make 后在另一个终端开启：sudo dmesg -w | grep FWLOG 方便随时看日志
+
+```bash
+sudo insmod ./mod_firewall.ko log_accept=0
+```
+注：log_accept=0/1 决定日志中是否记录默认动作（1 代表默认动作也记录）
+
+先设置 3 条规则：
+```bash
+# 规则1（存入 index=0）：丢弃所有发往 8.8.8.8 的 ICMP 包
+sudo ./configure -p ping -y 8.8.8.8
+
+# 规则2（存入 index=1）：丢弃所有发往 8.8.8.8 的 TCP 80 端口包
+sudo ./configure -p tcp -y 8.8.8.8 -n 80
+
+# 规则3（存入 index=2）：丢弃所有发往 8.8.8.8 的 UDP 53 端口包
+sudo ./configure -p udp -y 8.8.8.8 -n 53
+```
+在日志中可以看到类似于以下的预期输出：
+```bash
+# 预期输出：
+# FWLOG event=rule_added index=0
+# FWLOG event=rule_added index=1
+# FWLOG event=rule_added index=2
+```
+
+然后开始测试：
+```bash
+# 测试1：Ping 8.8.8.8 → 应该匹配规则1（index=0），DROP
+ping -c 1 8.8.8.8
+
+# 测试2：curl 访问 8.8.8.8 的 80 端口 → 匹配规则2（index=1），DROP
+curl -m 1 8.8.8.8
+
+# 测试3：用 nslookup 发 DNS 查询（UDP 53）→ 匹配规则3（index=2），DROP
+nslookup google.com 8.8.8.8
+```
+
+预期日志输出（在 dmesg 中）形如：
+```text
+FWLOG action=DROP reason=rule_hit proto=ICMP(1) src=... dst=8.8.8.8 ...
+FWLOG action=DROP reason=rule_hit proto=TCP(6) src=... dst=8.8.8.8 ...
+FWLOG action=DROP reason=rule_hit proto=UDP(17) src=... dst=8.8.8.8 ...
+```
+
+测试结束后卸载模块：
+```bash
+sudo rmmod mod_firewall
+```
+
+### 9.2 白名单测试
+
+首先把代码手动改成白名单版本：（很抱歉目前只能用这种手动的方法进行修改哈哈）
+mod_firewall.c中：
+static unsigned int default_action = NF_ACCEPT; 改为 NF_DROP （默认DROP）
+write_controlinfo 函数中 new_rule.action = FW_ACTION_DROP; 改为 FW_ACTION_ACCEPT （添加的规则是ACCEPT）
+
+开始测试：（操作与黑名单基本相同）
+```bash
+make clean
+make
+sudo insmod ./mod_firewall.ko log_accept=0
+```
+另一个终端开启：sudo dmesg -w | grep FWLOG 看日志
+
+此时应该什么都无法访问（全部被 DROP 了）
+设置和9.1中一样的 3 条规则：
+```bash
+# 规则1（存入 index=0）：放行所有发往 8.8.8.8 的 ICMP 包
+sudo ./configure -p ping -y 8.8.8.8
+
+# 规则2（存入 index=1）：放行所有发往 8.8.8.8 的 TCP 80 端口包
+sudo ./configure -p tcp -y 8.8.8.8 -n 80
+
+# 规则3（存入 index=2）：放行所有发往 8.8.8.8 的 UDP 53 端口包
+sudo ./configure -p udp -y 8.8.8.8 -n 53
+```
+
+开始测试：
+```bash
+# 测试1：Ping 8.8.8.8 → 应该匹配规则1（index=0），ACCEPT
+ping -c 1 8.8.8.8
+
+# 测试2：curl 访问 8.8.8.8 的 80 端口 → 匹配规则2（index=1），ACCEPT
+curl -m 1 8.8.8.8
+
+# 测试3：用 nslookup 发 DNS 查询（UDP 53）→ 匹配规则3（index=2），ACCEPT
+nslookup google.com 8.8.8.8
+```
+
+预期日志输出也都会是 ACCEPT
+
+测试结束后卸载模块：
+```bash
+sudo rmmod mod_firewall
+```
+
+注：实际上能够支持多规则表中同时存在动作为 ACCEPT 的规则和动作为 DROP的规则，但是由于当前还没有完整的多规则表修改逻辑，只能简单地给规则全都设定为 ACCEPT 和 DROP。在任务3中，传入的规则可以自选 ACCEPT/DROP 动作
+
+## 10. 日志查看与保存
+
+### 10.1 实时查看内核日志
 
 ```bash
 sudo dmesg -w | grep --line-buffered FWLOG
@@ -290,9 +389,9 @@ src=192.168.1.10:0 dst=8.8.8.8:0 out=ens33 \
 local=22:15 icmp_type=8 icmp_code=0 fragment_nonfirst=0
 ```
 
-### 9.2 开启 ACCEPT 日志
+### 10.2 开启 ACCEPT 日志
 
-默认只记录 DROP，避免正常流量刷屏。调试时可在加载模块时开启：
+默认只记录命中的规则的动作，避免正常流量刷屏。调试时要是想记录所有的（包括默认动作），可在加载模块时开启：
 
 ```bash
 sudo insmod ./mod_firewall.ko log_accept=1
@@ -304,7 +403,7 @@ sudo insmod ./mod_firewall.ko log_accept=1
 echo 1 | sudo tee /sys/module/mod_firewall/parameters/log_accept
 ```
 
-### 9.3 保存日志到文件
+### 10.3 保存日志到文件
 
 ```bash
 sudo chmod +x ./collect_firewall_log.sh
@@ -319,18 +418,17 @@ sudo ./collect_firewall_log.sh
 
 按 `Ctrl+C` 停止收集。
 
-## 10. 建议测试流程
+## 11. 建议测试流程
 
 1. 创建虚拟机快照；
 2. `make clean && make`；
 3. `sudo insmod ./mod_firewall.ko log_accept=0`；
 4. 验证 `lsmod`、`dmesg` 和 `/proc/devices`；
 5. 开启一个终端实时观察 `FWLOG`；
-6. 依次测试协议、IP、端口、时间段、接口、ICMP type/code；
-7. 每个测试后执行 `sudo ./configure` 恢复网络；
-8. 最后卸载模块并删除设备文件。
+6. 测试多要素+多规则+黑白名单；
+7. 最后卸载模块并删除设备文件。
 
-建议至少覆盖以下用例：
+建议至少覆盖以下用例：（以黑名单为例）
 
 | 编号 | 测试内容 | 预期结果 |
 |---|---|---|
@@ -343,21 +441,7 @@ sudo ./collect_firewall_log.sh
 | T7 | 输出接口匹配/不匹配 | 分别丢弃/放行 |
 | T8 | ICMP type/code 匹配/不匹配 | 分别丢弃/放行 |
 | T9 | 非法命令行参数 | 用户态程序拒绝并提示错误 |
-| T10 | 关闭过滤 | 网络立即恢复 |
-
-## 11. 相较原 Demo 的关键改进
-
-| 方面 | 原 Demo | Step 1 |
-|---|---|---|
-| 规则存储 | 多个散落的全局变量 | 统一 `firewall_rule` 结构体 |
-| 匹配要素 | 协议、IP、端口 | 新增时间段、输出接口、ICMP type/code |
-| 用户态/内核态协议 | 手工拼接固定 20 字节 | 共用头文件、固定结构、ABI 版本检查 |
-| 并发保护 | 无 | 读写锁与规则快照 |
-| skb 解析 | 直接指针运算 | `skb_header_pointer()` 安全读取 |
-| 日志 | 简单的 “packet denied” | 结构化 `FWLOG` 与限速输出 |
-| 日志持久化 | 无 | 用户态脚本写入 `/var/log/firewall.log` |
-| 参数检查 | 较弱 | IPv4、端口、时间、接口及协议组合校验 |
-| 时间处理 | 不支持 | 本地时间、UTC 偏移、跨午夜区间 |
+| T10 | 关闭过滤（2.0暂无此功能） | 网络立即恢复 |
 
 ## 12. 常见问题
 
@@ -397,7 +481,7 @@ awk '$1 == 124 {print}' /proc/devices
 
 ### 12.5 配置后网络无法访问
 
-先关闭过滤：
+先关闭过滤：（2.0暂时无此功能，请直接卸载模块）
 
 ```bash
 sudo ./configure
@@ -408,23 +492,3 @@ sudo ./configure
 ```bash
 sudo rmmod mod_firewall
 ```
-
-## 13. 当前限制与后续计划
-
-当前 Step 1 的限制：
-
-- 仅支持一条规则；
-- 当前规则为黑名单规则，匹配后丢弃；
-- 只处理 IPv4；
-- 规则只保存在内核内存中；
-- 尚无规则添加、删除、修改和批量管理界面。
-
-后续计划：
-
-- Step 2：多规则表、First Hit 匹配、黑白名单模式；
-- Step 2：用户态与内核态命令式通信、规则冲突检查、持久化；
-- Step 3：图形化配置管理、规则增删改查、批量导入导出。
-
-## 14. 安全提示
-
-本项目用于课程实验与受控虚拟机环境。内核模块代码运行在内核态，错误可能导致网络中断或系统崩溃。请勿在生产主机上直接加载，实验前务必保存虚拟机快照。
