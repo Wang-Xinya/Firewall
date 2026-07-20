@@ -208,12 +208,6 @@ sudo ./configure -p icmp -T 8 -C 0
 ping -c 3 8.8.8.8
 ```
 
-测试完成后关闭过滤：
-
-```bash
-sudo ./configure
-```
-
 ### 8.2 按输出接口过滤
 
 查看默认输出接口：
@@ -227,7 +221,6 @@ ip route | awk '/default/ {print $5; exit}'
 ```bash
 sudo ./configure -p icmp -T 8 -C 0 -i ens33
 ping -c 3 8.8.8.8
-sudo ./configure
 ```
 
 ### 8.3 按时间段过滤
@@ -266,7 +259,6 @@ sudo ./configure \
 ```bash
 sudo ./configure -p tcp -n 443 -i ens33
 curl -I --max-time 5 https://www.baidu.com
-sudo ./configure
 ```
 
 ## 9. 多规则+黑白名单 运行与测试
