@@ -1,0 +1,19 @@
+# User-space build outputs
+/configure
+/tests/test_firewall_manager
+
+# Linux kernel module build outputs
+*.ko
+*.o
+*.mod
+*.mod.c
+*.mod.o
+*.order
+*.symvers
+.*.cmd
+/Module.markers
+/modules.order
+/Module.symvers
+
+# Local document extraction artifacts
+/_doc_extract_*.txt

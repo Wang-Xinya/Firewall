@@ -7,6 +7,16 @@
 #define FIREWALL_DEVICE_MAJOR 124
 #define FIREWALL_DEVICE_MINOR 0
 #define FIREWALL_IFACE_LEN 16
+#define FIREWALL_MAX_RULES 64U
+
+#define FIREWALL_CMD_ABI_VERSION 1U
+#define FIREWALL_CMD_ADD_RULE    0x01U
+#define FIREWALL_CMD_DEL_RULE    0x02U
+#define FIREWALL_CMD_UPDATE_RULE 0x03U
+#define FIREWALL_CMD_FLUSH_RULES 0x04U
+#define FIREWALL_CMD_TOGGLE_MODE 0x05U
+#define FIREWALL_CMD_SET_MODE    0x06U
+#define FIREWALL_CMD_SYNC_STATE  0x07U
 
 // 规则动作
 #define FW_ACTION_ACCEPT  0
@@ -59,5 +69,33 @@ struct firewall_rule {
 };
 
 #define FIREWALL_RULE_WIRE_SIZE 48U
+
+/*
+ * Every write to /dev/controlinfo contains one header followed immediately by
+ * command-specific payload:
+ *   ADD/DEL:    one firewall_rule
+ *   UPDATE:     old firewall_rule, then new firewall_rule
+ *   FLUSH:      no payload
+ *   TOGGLE:     no payload (kept for the report's original protocol)
+ *   SET_MODE:   one fw_u32 containing FW_ACTION_ACCEPT or FW_ACTION_DROP
+ *   SYNC_STATE: one firewall_sync_payload for atomic full-table recovery
+ */
+struct firewall_cmd_header {
+    fw_u32 abi_version;
+    fw_u32 command;
+    fw_u32 data_length;
+    fw_u32 reserved;
+};
+
+struct firewall_sync_payload {
+    fw_u32 default_action;
+    fw_u32 rule_count;
+    struct firewall_rule rules[FIREWALL_MAX_RULES];
+};
+
+#define FIREWALL_CMD_HEADER_WIRE_SIZE 16U
+#define FIREWALL_UPDATE_PAYLOAD_SIZE (2U * FIREWALL_RULE_WIRE_SIZE)
+#define FIREWALL_SYNC_PAYLOAD_SIZE \
+    (8U + FIREWALL_MAX_RULES * FIREWALL_RULE_WIRE_SIZE)
 
 #endif
