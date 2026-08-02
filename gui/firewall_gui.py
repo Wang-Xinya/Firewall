@@ -73,6 +73,9 @@ class FirewallGUI:
         self.count_label.pack(side=tk.RIGHT, padx=10)
 
     def _build_table(self):
+        style = ttk.Style()
+        style.configure("Treeview", rowheight=30)
+
         main_frame = ttk.Frame(self.root)
         main_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
 
